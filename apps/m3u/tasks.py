@@ -1557,6 +1557,39 @@ def refresh_m3u_groups(account_id, use_cache=False, full_refresh=False, scan_sta
             )
             logger.debug(f"Cached parsed M3U data to {cache_path}")
 
+    # Apply group-type filters before creating ChannelGroup objects.
+    # This mirrors the stream-level filter logic in process_m3u_batch_direct so
+    # that groups excluded by a filter are never written to the database, which
+    # prevents empty groups from cluttering the UI.
+    group_type_filters = [
+        (
+            re.compile(
+                f.regex_pattern,
+                re.IGNORECASE if (f.custom_properties or {}).get("case_sensitive", True) is False else 0,
+            ),
+            f,
+        )
+        for f in account.filters.filter(filter_type="group").order_by("order")
+    ]
+    if group_type_filters:
+        filtered_groups = {}
+        for group_name, custom_props in groups.items():
+            include = True
+            for pattern, f in group_type_filters:
+                if pattern.search(group_name):
+                    include = not f.exclude
+                    break
+            if include:
+                filtered_groups[group_name] = custom_props
+            else:
+                logger.info(
+                    f"Group '{group_name}' excluded by group filter for account {account_id}, skipping group creation."
+                )
+        logger.info(
+            f"Group filters applied for account {account_id}: {len(groups)} → {len(filtered_groups)} groups."
+        )
+        groups = filtered_groups
+
     send_m3u_update(account_id, "processing_groups", 0)
 
     process_groups(account, groups, scan_start_time)
